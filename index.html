@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CF DEPLOYER v3 - PRO</title>
+    <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        :root { --cf-orange: #F38020; --cf-bg: #0d0d0d; --cf-card: #161616; }
+        body { font-family: 'Inter', sans-serif; background: var(--cf-bg); color: white; display: flex; flex-direction: column; align-items: center; padding: 20px; }
+        .card { background: var(--cf-card); padding: 2rem; border-radius: 20px; width: 100%; max-width: 400px; border: 1px solid #222; text-align: center; }
+        .input-group { text-align: left; margin-bottom: 15px; }
+        .input-group label { font-size: 0.7rem; color: #888; font-weight: bold; display: block; margin-bottom: 5px; }
+        .input-group input { width: 100%; background: #000; border: 1px solid #333; padding: 12px; border-radius: 8px; color: white; box-sizing: border-box; }
+        .upload-area { border: 2px dashed #333; padding: 30px; border-radius: 15px; cursor: pointer; margin-bottom: 20px; background: #111; }
+        .btn-deploy { width: 100%; background: var(--cf-orange); color: white; border: none; padding: 15px; border-radius: 10px; font-weight: bold; cursor: pointer; font-size: 1rem; }
+        .btn-deploy:disabled { background: #444; }
+        #successUI { position: fixed; inset: 0; background: black; display: none; flex-direction: column; align-items: center; justify-content: center; z-index: 100; }
+        .link-display { background: #111; padding: 15px; border: 1px solid var(--cf-orange); border-radius: 8px; color: var(--cf-orange); margin: 20px; word-break: break-all; }
+    </style>
+</head>
+<body>
+
+<div class="card">
+    <h2 style="color:var(--cf-orange)"><i class="fab fa-cloudflare"></i> CF DEPLOYER v3</h2>
+    
+    <div class="input-group">
+        <label>CLOUDFLARE ACCOUNT ID</label>
+        <input type="text" id="accId" placeholder="Lihat di Dashboard Cloudflare">
+    </div>
+
+    <div class="input-group">
+        <label>NAMA PROJECT</label>
+        <input type="text" id="pName" placeholder="web-saya-keren">
+    </div>
+
+    <div class="upload-area" onclick="document.getElementById('fIn').click()">
+        <i class="fas fa-file-code" style="font-size: 2rem; color: #444;"></i>
+        <p id="fLabel">Pilih file (Wajib ada index.html)</p>
+        <input type="file" id="fIn" multiple style="display: none;" onchange="updateFiles(this.files)">
+    </div>
+
+    <button class="btn-deploy" id="btn" onclick="startDeploy()">LUNCURKAN WEBSITE 🚀</button>
+</div>
+
+<div id="successUI">
+    <i class="fas fa-check-circle" style="font-size: 4rem; color: var(--cf-orange);"></i>
+    <h1>BERHASIL DEPLOY!</h1>
+    <div class="link-display" id="resultLink"></div>
+    <button class="btn-deploy" style="width:200px" onclick="window.open(document.getElementById('resultLink').innerText, '_blank')">BUKA SITE</button>
+    <p onclick="location.reload()" style="cursor:pointer; color:#666; margin-top:20px">Kembali</p>
+</div>
+
+<script>
+    // API KEY KAMU
+    const API_TOKEN = "0_U5wEJUuKzc2wc7B5mX1KtBDhofSbNtqy3NPINA";
+    let myFiles = [];
+
+    function updateFiles(f) {
+        myFiles = Array.from(f);
+        document.getElementById('fLabel').innerText = myFiles.length + " File Siap.";
+    }
+
+    async function startDeploy() {
+        const accId = document.getElementById('accId').value.trim();
+        const pName = document.getElementById('pName').value.trim();
+        const btn = document.getElementById('btn');
+
+        if (!accId || !pName || myFiles.length === 0) {
+            return alert("Isi Account ID, Nama Project, dan Pilih File!");
+        }
+
+        btn.disabled = true;
+        btn.innerText = "SEDANG PROSES...";
+
+        try {
+            // 1. Baca File ke Base64
+            const assets = {};
+            for (let file of myFiles) {
+                const base64 = await toBase64(file);
+                assets["/" + file.name] = { content: base64, type: getMime(file.name) };
+            }
+
+            // 2. Buat Script Worker
+            const workerCode = `
+                const assets = ${JSON.stringify(assets)};
+                export default {
+                    async fetch(request) {
+                        const url = new URL(request.url);
+                        let path = url.pathname === '/' ? '/index.html' : url.pathname;
+                        const asset = assets[path];
+                        if (!asset) return new Response("404 Not Found", { status: 404 });
+                        const binary = Uint8Array.from(atob(asset.content), c => c.charCodeAt(0));
+                        return new Response(binary, { headers: { "Content-Type": asset.type } });
+                    }
+                };
+            `;
+
+            // 3. Upload Langsung ke Cloudflare API
+            // Menggunakan metadata agar Cloudflare mengenali ini sebagai ESM (Module)
+            const formData = new FormData();
+            const metadata = { main_module: "main.js" };
+            formData.append("metadata", JSON.stringify(metadata));
+            formData.append("script", new Blob([workerCode], { type: "application/javascript+module" }), "main.js");
+
+            const uploadUrl = `https://api.cloudflare.com/client/v4/accounts/${accId}/workers/scripts/${pName}`;
+            
+            // Kita coba fetch tanpa proxy dulu, jika gagal baru pakai proxy
+            const response = await fetch(uploadUrl, {
+                method: 'PUT',
+                headers: { 'Authorization': `Bearer ${API_TOKEN}` },
+                body: formData
+            });
+
+            const result = await response.json();
+
+            if (result.success) {
+                // Ambil subdomain jika bisa
+                const subRes = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accId}/workers/subdomain`, {
+                    headers: { 'Authorization': `Bearer ${API_TOKEN}` }
+                });
+                const subJson = await subRes.json();
+                const url = `https://${pName}.${subJson.result.subdomain}.workers.dev`;
+                
+                document.getElementById('resultLink').innerText = url;
+                document.getElementById('successUI').style.display = 'flex';
+                confetti();
+            } else {
+                alert("Gagal: " + result.errors[0].message);
+            }
+
+        } catch (e) {
+            alert("Koneksi Error: " + e.message + "\nPastikan Account ID benar!");
+        } finally {
+            btn.disabled = false;
+            btn.innerText = "LUNCURKAN WEBSITE 🚀";
+        }
+    }
+
+    function toBase64(file) {
+        return new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result.split(',')[1]);
+            reader.readAsDataURL(file);
+        });
+    }
+
+    function getMime(name) {
+        if (name.endsWith('.html')) return 'text/html';
+        if (name.endsWith('.css')) return 'text/css';
+        if (name.endsWith('.js')) return 'application/javascript';
+        return 'text/plain';
+    }
+</script>
+</body>
+</html>
